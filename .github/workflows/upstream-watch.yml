@@ -1,0 +1,76 @@
+name: upstream-watch
+
+# Vigila el upstream del motor (Q4E_REPO de prepare.sh = Megla123/Scream-P100).
+# Si su main ha avanzado respecto al commit fijado, sube el pin y empuja;
+# el push dispara build-image.yml (prepare.sh esta en su paths filter) y ademas
+# se lanza explicitamente por si el disparo por push no se materializara
+# (build-image deduplica, asi que no hay builds dobles).
+# Tambien permite forzar una reconstruccion manual (input force).
+
+on:
+  schedule:
+    - cron: "31 5 * * *" # diario a las 05:31 UTC
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Reconstruir la imagen aunque el pin este al dia"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare pinned commit against upstream main
+        id: cmp
+        run: |
+          repo=$(sed -n 's|^Q4E_REPO=\(.*\)$|\1|p' prepare.sh)
+          pin=$(sed -n 's|^Q4E_COMMIT=\(.*\)$|\1|p' prepare.sh)
+          head=$(git ls-remote "$repo" refs/heads/main | cut -f1)
+          [ -n "$pin" ] && [ -n "$head" ] || { echo "no se pudo leer pin/upstream" >&2; exit 1; }
+          echo "repo:     $repo"
+          echo "pinned:   $pin"
+          echo "upstream: $head"
+          {
+            echo "repo=$repo"
+            echo "pin=$pin"
+            echo "head=$head"
+            if [ "$pin" = "$head" ]; then echo "changed=false"; else echo "changed=true"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Bump pin and push
+        if: steps.cmp.outputs.changed == 'true'
+        run: |
+          repo="${{ steps.cmp.outputs.repo }}"
+          pin="${{ steps.cmp.outputs.pin }}"
+          head="${{ steps.cmp.outputs.head }}"
+          sed -i "s|^Q4E_COMMIT=.*|Q4E_COMMIT=$head|" prepare.sh
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add prepare.sh
+          git commit \
+            -m "prepare: bump q4e ${pin:0:7} -> ${head:0:7} (upstream main)" \
+            -m "${repo%.git}/compare/${pin}...${head}"
+          git push
+          {
+            echo "### Pin de q4e actualizado"
+            echo "- \`${pin:0:7}\` -> \`${head:0:7}\`"
+            echo "- [$repo%.git/compare/${pin:0:7}...${head:0:7}](${repo%.git}/compare/${pin}...${head})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Trigger image build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ steps.cmp.outputs.changed }}" = "true" ] || [ "${{ inputs.force }}" = "true" ]; then
+            gh workflow run build-image.yml --ref main
+            echo "build-image.yml lanzado contra main"
+          else
+            echo "pin al dia (${{ steps.cmp.outputs.pin }}); nada que hacer (usa force para reconstruir)"
+          fi
