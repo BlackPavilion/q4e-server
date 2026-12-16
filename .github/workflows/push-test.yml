@@ -1,0 +1,22 @@
+name: push-test
+
+# Prueba minima de escritura de GITHUB_TOKEN contra el paquete GHCR
+# existente (imagen FROM scratch, sin descargar nada del registry).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  t:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          mkdir -p /tmp/ctx
+          echo permtest > /tmp/ctx/f
+          printf 'FROM scratch\nCOPY f /f\n' > /tmp/ctx/Dockerfile
+          docker build -q -t ghcr.io/blackpavilion/q4e-server:permtest /tmp/ctx
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push ghcr.io/blackpavilion/q4e-server:permtest
