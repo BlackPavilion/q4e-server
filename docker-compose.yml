@@ -1,0 +1,50 @@
+# q4e-server: motor q4e (Scream-P100) para Qwen4-35B-A3B UD-Q4_K_XL.
+#
+# Requiere 2x Tesla P100 con ~15,8 GiB libres por tarjeta (no coexiste con
+# otro motor que ocupe toda la VRAM). Carga del modelo: ~12 min en NVMe
+# (más lento desde HDD).
+#
+# Imagen publicada: ghcr.io/blackpavilion/q4e-server:latest
+#   docker compose up -d
+#   docker compose logs -f
+#
+# Variables: Q4E_IMAGE, Q4E_PROFILE, MODELS_DIR, PREP_DIR, LOGS_DIR, Q4E_PORT
+services:
+  q4e-server:
+    image: ${Q4E_IMAGE:-ghcr.io/blackpavilion/q4e-server:latest}
+    container_name: q4e-server
+    restart: unless-stopped
+    ipc: host
+    # numactl --interleave=all (set_mempolicy) lo bloquea el seccomp por defecto
+    security_opt:
+      - seccomp:unconfined
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    ports:
+      - "${Q4E_PORT:-8080}:8080"
+    environment:
+      # Perfiles disponibles:
+      #   /opt/strata/profile-one.json        Unsloth UD-Q4_K_XL, 1 chat (defecto)
+      #   /opt/strata/profile.json            Unsloth UD-Q4_K_XL, 4 chats
+      #   /opt/strata/profile-sc117-one.json  SC117 abliterated, 1 chat
+      #   /opt/strata/profile-sc117.json      SC117 abliterated, 4 chats
+      - Q4E_PROFILE=${Q4E_PROFILE:-/opt/strata/profile-one.json}
+      - SCREAM_NUMA=${SCREAM_NUMA:-1}
+    volumes:
+      # /data/models: pesos GGUF + mmproj (ro)
+      # /data/prep:   tokenizer (ro)
+      # /logs:        q4e.log (rw)
+      - ${MODELS_DIR:-./models}:/data/models:ro
+      - ${PREP_DIR:-./prep}:/data/prep:ro
+      - ${LOGS_DIR:-./logs}:/logs
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 900s

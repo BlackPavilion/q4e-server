@@ -1,0 +1,266 @@
+diff --git a/serve/frontend.py b/serve/frontend.py
+index 4955193..9fff542 100644
+--- a/serve/frontend.py
++++ b/serve/frontend.py
+@@ -51,7 +51,9 @@ class ChatTemplate:
+         env.filters["tojson"] = tojson
+         env.globals["raise_exception"] = raise_exception
+         self.source = Path(path).read_text(encoding="utf-8")
+-        self.template = env.from_string(self.source)
++        # Qwen4's template marks the assistant's text with transformers' {% generation %} block (for the assistant-token mask),
++        # which plain Jinja does not know: the tags go, their content stays, the rendered text is the same
++        self.template = env.from_string(re.sub(r"\{%-?\s*(?:end)?generation\s*-?%\}", "", self.source))
+         self.caps = self._detect_caps()
+ 
+     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
+@@ -142,12 +144,21 @@ EFFORT_DEEPSEEK = {"none": None, "off": None, "minimal": None, "disabled": None,
+ _EFFORT_QWEN = dict(EFFORT)
+ _NUMERIC_EFFORT = False
+ 
++# Qwen4 (Qwen4-35B-A3B, the config's "family": "qwen4"): its template takes xhigh, high (its default), low and off; medium is
++# not one of them, so it reads as high, the template's own middle level
++EFFORT_QWEN4 = {"none": None, "off": None, "minimal": None, "disabled": None, "false": None,
++                "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh", "max": "xhigh", "maximum": "xhigh"}
++
++
++_QWEN4_PARSER = False    # "family": "qwen4": OutputParser's Qwen4 rules (tool names in another case, think ends, closing-tag stubs)
++
+ 
+ def use_family(family: str | None) -> None:
+     """The reasoning-effort words of the model family this server runs (module state, like ENV_TO_USER)."""
+-    global _NUMERIC_EFFORT
++    global _NUMERIC_EFFORT, _QWEN4_PARSER
++    _QWEN4_PARSER = family == "qwen4"
+     EFFORT.clear()
+-    EFFORT.update(EFFORT_DEEPSEEK if family == "deepseek41" else _EFFORT_QWEN)
++    EFFORT.update(EFFORT_DEEPSEEK if family == "deepseek41" else EFFORT_QWEN4 if family == "qwen4" else _EFFORT_QWEN)
+     _NUMERIC_EFFORT = family == "deepseek41"
+ 
+ 
+@@ -1090,6 +1101,42 @@ def parse_tool_call(body: str, schema: dict | None = None, notes: list | None =
+ RCALL_MAX = 32768        # the most of a `<tool_call>` inside the reasoning that is held while waiting for its end (#804)
+ 
+ 
++_CLOSING_TAGS = ("</tool_call>", "</function>", "</parameter>", "</think>")
++
++
++def _closing_tag_stub(text: str) -> bool:
++    """Is `text` only whitespace and the first characters of a closing tag ("</", "</tool", "</function>")?"""
++    s = text.strip()
++    return len(s) >= 2 and any(tag.startswith(s) for tag in _CLOSING_TAGS)
++
++
++class _NameAliases(dict):
++    """OutputParser.aliases for Qwen4: the exact aliases (a spelling -> the declared name), and on a miss the spelling with
++    its case folded, when that names exactly one declared tool (`Bash` for a declared `bash`).  `in`, `get` and `[]`
++    answer both; iterating gives the exact aliases only."""
++
++    def __init__(self, exact: dict, folded: dict):
++        super().__init__(exact)
++        self.folded = folded
++
++    def _fold(self, key):
++        return self.folded.get(key.casefold()) if isinstance(key, str) else None
++
++    def __contains__(self, key):
++        return dict.__contains__(self, key) or self._fold(key) is not None
++
++    def __getitem__(self, key):
++        if dict.__contains__(self, key):
++            return dict.__getitem__(self, key)
++        name = self._fold(key)
++        if name is None:
++            raise KeyError(key)
++        return name
++
++    def get(self, key, default=None):
++        return self[key] if key in self else default
++
++
+ class OutputParser:
+     """Incremental parser of the model's text. Feed deltas; get events. A tag split across deltas is held back
+     until it is complete, so clients never see `<tool_` or `</thi`."""
+@@ -1126,6 +1173,15 @@ class OutputParser:
+                 aliases.setdefault(name.replace("__", "_"), set()).add(name)
+         self.aliases = {alias: next(iter(names)) for alias, names in aliases.items()
+                         if len(names) == 1 and alias not in self.schemas}
++        if _QWEN4_PARSER:
++            # A declared tool (or one of its aliases) written in another case is that tool, under the name the request
++            # declared: OpenCode declares `bash`, `edit`, ..., and Qwen4 sometimes writes `<function=Bash>` the way other
++            # agents name it.  Only when the case-folded spelling names exactly one declared tool; an exact name or alias
++            # always wins.
++            folded = {}
++            for spelling, name in [(n, n) for n in self.schemas if isinstance(n, str)] + list(self.aliases.items()):
++                folded.setdefault(spelling.casefold(), set()).add(name)
++            self.aliases = _NameAliases(self.aliases, {k: next(iter(v)) for k, v in folded.items() if len(v) == 1})
+         self.unread = 0              # #3441: `<tool_call>` blocks that opened like a call and were returned as text
+         self.unread_names: list[str] = []   # the names (first few) of those that named a tool the request did not declare
+         # stream_tools: a tool call is also reported while it is being written - "tool_start" (its name and id) as
+@@ -1323,6 +1379,63 @@ class OutputParser:
+         return bool(self.fence) or (self.ticks + self.line.count("`")) % 2 == 1 or self._in_indented_block()
+ 
+     def _quoted_think_end(self, i: int) -> bool | None:
++        """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
++        thinking: written right after an OPENING quote or backtick and followed by anything but a line break, as in
++        `</think>` or "</think>...", or closed by the same quote right after it.  A quote that closes a sentence
++        (`...number only."</think>2`) is no quoting of the tag: GLM ends short reasoning that way and answers on the
++        same line, which the old test kept as reasoning, leaving the answer empty.  None while the character after the
++        tag has not arrived."""
++        if not _QWEN4_PARSER:                       # other families: v0.2.9's rule, unchanged
++            return self._quoted_think_end_v029(i)
++        head = self.line + self.buf[:i]
++        before = self.buf[i - 1] if i else self.line[-1:]
++        after = self.buf[i + len(THINK_END):]
++        if before not in ('"', "'", "`"):
++            # #6218: a backtick span the model opened (an odd count in the paragraph so far) that the tag sits inside, written on its own line:
++            # "the marker `" + line break + tag + line break + "`" - the backtick after the tag closes the span the tag is quoted in
++            if (head.rstrip().endswith("`") or not head.strip()) and (self.ticks + head.count("`")) % 2 == 1:
++                if not after.strip():
++                    return None
++                return after.lstrip().startswith("`")
++            return False
++        # #5605: a quote that CLOSES a sentence ("... said "Reply with the number only."" + tag + answer) is not the opening of a quotation the tag
++        # is in: a quote right after a non-space character (a full stop, a letter) closes one.  A quote after a space, a bracket, an `=` or at the
++        # start of a line opens one, as in `returns "</think>`.
++        # The closing-quote rule comes first: a reasoning that ends on a quoted value while the answer opens with the same quote
++        # (`KEY = "x"` + tag + `"x"`; a ``` line that closes the open fence, then a new fence) is a real end, not the tag in a pair
++        # of quotes.  A run of quotes or backticks is judged by the character before the run; a double quote that is the line's
++        # second (fourth...) closes whatever comes before it, as in `PARAM_START = "<parameter="` and `"header:"`.  #8084: so does a
++        # backtick right after text that closes the line's inline code, as in `` `this.sound.tearOff();` ``.
++        if not after:
++            return None
++        run = len(head) - len(head.rstrip(before))
++        prev = head[-run - 1:-run] if len(head) > run else ""
++        *done, last = head.split("\n")
++        fence, ticks = self.fence, self.ticks
++        for line in done:                            # lines not yet tracked: the fence and the open span as _track will find them
++            s = line.lstrip()
++            if fence:
++                fence = "" if len(s) - len(s.lstrip(fence[0])) >= len(fence) else fence
++            elif s[:3] in ("```", "~~~") and (s[0] * 3) not in s[3:]:
++                fence = s[0] * (len(s) - len(s.lstrip(s[0])))
++            elif not s:
++                ticks = 0
++            elif ticks % 2:
++                ticks = (ticks + line.count("`")) % 2
++            else:
++                ticks = 1 if line.count("`") % 2 and line[line.rfind("`") + 1:].strip()[:1] in ("", "<") else 0
++        fence_close = before == "`" and run >= 3 and not last[:-run].strip() and fence[:1] == "`" and run >= len(fence)
++        pair_closed = before == '"' and last.count('"') % 2 == 0
++        # a span that ends in a space (`` `x = 1 ` ``) closes too, unless the tag is followed by the same backtick: then the
++        # backtick before it opens a quotation of the tag (`use `` + tag + `` here`, `then ` + tag + `` ` ``)
++        code_closed = (before == "`" and run < 3 and not fence and (ticks + last.count("`")) % 2 == 0 and prev
++                       and (not prev.isspace() or after[:1] != before))
++        if fence_close or pair_closed or code_closed or (prev and not prev.isspace() and prev not in "([{<=:,;"):
++            return False
++        return after[0] not in "\r\n"                # an opening quote: "</think>" / `</think>` and the like are quotes
++
++
++    def _quoted_think_end_v029(self, i: int) -> bool | None:
+         """#537: the `</think>` at self.buf[i] is the model quoting the tag while it thinks, not the end of the
+         thinking: written right after a quote or backtick and followed by anything but a line break, as in `</think>`
+         or "</think>...".  The end of the thinking is followed by a line break.  None while the character after the
+@@ -1645,7 +1758,11 @@ class OutputParser:
+                 if i < 0:
+                     # Hold a partial tag AND the newlines before it: if a tool call follows, they are dropped,
+                     # so emitting them early would make streamed and whole outputs differ.
+-                    j = len(self.buf) - self._hold(self.buf, (CALL_START, THINK_END) if self.after_think else (CALL_START,))
++                    # Qwen4: the start of a closing tag waits for the next characters, so a reply that ends on one ("\n</"
++                    # after its calls) can drop it at finish() instead of having already sent it (`</think>` only after
++                    # thinking, as THINK_END itself: with thinking off it is the answer's text)
++                    j = len(self.buf) - self._hold(self.buf, ((CALL_START, THINK_END) if self.after_think else (CALL_START,))
++                                                   + (_CLOSING_TAGS[:3] if _QWEN4_PARSER else ()))
+                     if self.recover and self.schemas:            # a line that may be becoming a bare <function=
+                         k = self.buf.rfind("\n") + 1
+                         tail = self.buf[k:]
+@@ -1850,6 +1967,11 @@ class OutputParser:
+             return out
+         if self.state == "reasoning" and self.buf == THINK_END:   # the output ends on a held `</think>`: its end
+             self.buf, self.state = "", "content"
++        if _QWEN4_PARSER and self.state == "content" and _closing_tag_stub(self.buf):
++            # Qwen4 through OpenCode: after its calls a reply ended on "\n</", the start of a closing tag it never wrote out.
++            # Held as a possible tag, it came out here as the answer's last text (a lone "</" in the chat); an answer never
++            # ends on a bare closing tag's first characters, so it is dropped
++            self.buf = ""
+         if self.buf:
+             # an unfinished call inside the reasoning (#804) is reasoning text, never a call
+             kind = {"reasoning": "reasoning", "rcall": "reasoning", "content": "content"}.get(self.state, "content")
+diff --git a/serve/logit_bias.py b/serve/logit_bias.py
+index f9765bc..4dc0abf 100644
+--- a/serve/logit_bias.py
++++ b/serve/logit_bias.py
+@@ -108,6 +108,7 @@ def validate_request(req, engine, vocab_size):
+     if normalized:
+         if getattr(engine, "info", {}).get("logit_bias") != 1:
+             raise ValueError("logit_bias: this engine does not support token biases; use a supporting CUDA/HIP build")
+-        if getattr(engine, "batch", 0):
++        # q4e applies a request's list in its batch slot too (BGEN takes the same keys as GEN, each slot its own picker)
++        if getattr(engine, "batch", 0) and getattr(engine, "info", {}).get("engine") != "q4e":
+             raise ValueError("logit_bias: continuous batching is not supported; run without --batch")
+     return normalized
+diff --git a/serve/server.py b/serve/server.py
+index 768f6bc..d4bc69c 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -2117,9 +2117,16 @@ class StrataEngine:
+                         # for a moment (busy here too), and wait for another one - never a 400 for the conversation.
+                         if not (self._ctl_erred and str(e).startswith("BGEN:") and left >= 1 and not cancel.is_set()):
+                             raise
+-                        refused += 1
+-                        print(f"[strata] parallel: the engine refused slot {slot} ({e}); trying another slot "
+-                              f"({refused}/{self.BGEN_REFUSALS_MAX}) (issue #1994)", flush=True)
++                        # q4e's "... has nowhere to go": no slot holds this prompt while another conversation decodes;
++                        # it waits for that one to end (a long reply takes minutes) instead of a 503 after 6 tries: a try a
++                        # second at most (a reply that ends wakes it sooner), the control lines given back meanwhile, 2,400
++                        # tries (~40 minutes; 10 Dec: without the wait the next try took another free slot at once and the
++                        # tries were over in ~2 minutes, an agent's request ending without a token)
++                        nowhere = "has nowhere to go" in str(e)
++                        refused += 1 / 400 if nowhere else 1
++                        if not nowhere or round(refused * 400) % 60 == 1:
++                            print(f"[strata] parallel: the engine refused slot {slot} ({e}); trying another slot "
++                                  f"({refused:.3g}/{self.BGEN_REFUSALS_MAX}) (issue #1994)", flush=True)
+                         if refused > self.BGEN_REFUSALS_MAX:
+                             raise GpuBusy("the engine's batch slots are not free right now; try again in a moment",
+                                       retry_after=5) from e
+@@ -2129,6 +2136,18 @@ class StrataEngine:
+                         self._ctl_erred = False
+                         self._park_slot(slot)
+                         slot = None
++                        if nowhere:   # (the control lines taken again after the wait, as the wait for a free slot does)
++                            if holding:
++                                self.ctl.release()
++                                holding = False
++                            with self.slot_cv:
++                                self.slot_cv.wait(timeout=1.0)
++                            if cancel.is_set():
++                                return
++                            ok = yield from self._take_control(cancel, len(prompt))
++                            if not ok:
++                                return
++                            holding, born = True, self.gen
+                         continue
+                     cont = bool(self._ctl_result and self._ctl_result[1])
+                     phase = "slot" if cont else "none"
+@@ -9314,7 +9333,8 @@ def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> in
+     svc.queue_timeout_s = float(queue_timeout) if queue_timeout is not None else None
+     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
+         svc.model_arch = cfg.get("arch") or "qwen4exp"
+-        svc.set_family(svc.model_arch if svc.model_arch == "deepseek41" else None)
++        # "family": "qwen4" in the config (Qwen4-35B-A3B: its own effort words, docs/QWEN4-35B.md); otherwise as before
++        svc.set_family(svc.model_arch if svc.model_arch == "deepseek41" else "qwen4" if cfg.get("family") == "qwen4" else None)
+         requested = cfg.get("parallel")
+         if requested is None:
+             args = cfg.get("args", [])
+diff --git a/tools/vision/gguf_meta.h b/tools/vision/gguf_meta.h
+index 2741a71..9c97fbe 100644
+--- a/tools/vision/gguf_meta.h
++++ b/tools/vision/gguf_meta.h
+@@ -86,6 +86,8 @@ inline bool copy_meta(const std::string& src, const std::string& dst, std::strin
+         if (type == GGUF_TYPE_STRING) {
+             std::string v;
+             if (!r.str(v)) { err = r.err; return false; }
++            // Qwen4-35B-A3B: a llama.cpp without the "qwen4" pre-tokenizer loads the vocabulary as "qwen35"
++            if (key == "tokenizer.ggml.pre" && v == "qwen4") v = "qwen35";
+             if (keep) gguf_set_val_str(out, key.c_str(), v.c_str());
+         } else if (type == GGUF_TYPE_ARRAY) {
+             uint32_t et = 0;
