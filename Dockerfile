@@ -7,6 +7,10 @@
 # requieren GLIBC <= 2.38.
 FROM debian:trixie-slim
 
+LABEL org.opencontainers.image.source="https://github.com/BlackPavilion/q4e-server" \
+      org.opencontainers.image.description="q4e engine + Strata v0.2.9 + strata-vision for Qwen4-35B-A3B (2x Tesla P100)" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 
