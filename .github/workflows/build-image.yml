@@ -3,7 +3,8 @@ name: build-image
 # Construye la imagen q4e-server y la publica en GHCR.
 # Se dispara al cambiar algo que afecta a la imagen (incluidos los bumps del
 # pin de q4e que hace upstream-watch.yml) o manualmente.
-# El compilado no necesita GPU: nvcc (CUDA 12.4) + g++-13 del runner.
+# El compilado no necesita GPU: nvcc (CUDA 12.6; en ubuntu2404 no hay
+# 12.4) + g++-13 del runner.
 
 on:
   push:
@@ -68,20 +69,22 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install CUDA 12.4 toolkit (nvcc; no GPU needed)
+      - name: Install CUDA toolkit (nvcc; no GPU needed)
         if: steps.dedup.outputs.skip != 'true'
         run: |
           wget -qO /tmp/cuda-keyring.deb \
             https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
           sudo dpkg -i /tmp/cuda-keyring.deb
           sudo apt-get update
-          sudo apt-get install -y cuda-toolkit-12-4
-          /usr/local/cuda-12.4/bin/nvcc --version | tail -1
+          # 12.4 no se publica para ubuntu2404; 12.6 cumple lo que pide
+          # toolchain.sh (CUDA 12.x, gcc<=13 desde 12.4) y sm_60.
+          sudo apt-get install -y cuda-toolkit-12-6
+          /usr/local/cuda-12.6/bin/nvcc --version | tail -1
 
       - name: Compile q4e + strata-vision (prepare.sh)
         if: steps.dedup.outputs.skip != 'true'
         env:
-          CUDA: /usr/local/cuda-12.4
+          CUDA: /usr/local/cuda-12.6
           HOSTCXX: g++-13
         run: bash prepare.sh
 
