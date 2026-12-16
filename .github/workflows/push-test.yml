@@ -13,6 +13,13 @@ jobs:
   t:
     runs-on: ubuntu-24.04
     steps:
+      - name: Delete orphan package with GITHUB_TOKEN (if permitted)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X DELETE /users/blackpavilion/packages/container/q4e-server \
+            && echo "paquete borrado" \
+            || echo "delete no permitido con GITHUB_TOKEN"
       - run: |
           mkdir -p /tmp/ctx
           echo permtest > /tmp/ctx/f
