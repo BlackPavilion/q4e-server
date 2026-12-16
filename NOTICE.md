@@ -6,7 +6,7 @@ licencia MIT (ver [LICENSE](LICENSE)).
 La imagen `q4e-server` incluye o compila componentes de terceros con sus
 propias licencias permisivas (todas incluidas en [`licenses/`](licenses/)):
 
-- **q4e** (`engine-q4e/build/q4e`): motor propio del port `stein3/strata-scream-p100`
+- **q4e** (`engine-q4e/build/q4e`): motor propio del port `Megla123/Scream-P100`
   (commit `01c053547fe8d7af7b216114807cbcf02f254492`), MIT — Copyright (c) 2026
   Niko1221 and the Strata contributors, Copyright (c) 2026 Megla123 (port a
   Tesla P100). Ver `licenses/strata-scream-p100-LICENSE.txt` y

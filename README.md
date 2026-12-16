@@ -1,7 +1,7 @@
 # q4e-server
 
 Imagen Docker del servidor **q4e** (motor propio para Qwen4-35B-A3B en
-2× Tesla P100, `stein3/strata-scream-p100`) con **Strata v0.2.9** (API
+2× Tesla P100, `Megla123/Scream-P100`) con **Strata v0.2.9** (API
 OpenAI/Anthropic) y **strata-vision** (visión en CPU).
 
 - **API**: `http://127.0.0.1:8080/v1` (OpenAI) · `/v1/messages` (Anthropic) · `/health`
@@ -66,7 +66,7 @@ Q4E_PROFILE=/opt/strata/profile-sc117-one.json docker compose up -d
   el healthcheck tiene `start_period: 900s`.
 - El motor retiene ~40 GB de RAM; se recomienda un equipo con ≥52 GB.
 - Pesos y tokenizer: se obtienen con
-  [`stein3/strata-scream-p100`](https://github.com/stein3/strata-scream-p100)
+  [`Megla123/Scream-P100`](https://github.com/Megla123/Scream-P100)
   (`setup.sh --model qwen4_35b`) o descargando el GGUF de
   [`unsloth/Qwen4-35B-A3B-GGUF`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
   La variante abliterated es
