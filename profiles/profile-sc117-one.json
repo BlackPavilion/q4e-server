@@ -11,15 +11,15 @@
  "log": "/logs/q4e.log",
  "vision": {
   "exe": "/opt/strata/v0.2.9/build-vision/bin/strata-vision",
-  "mmproj": "/data/models/sc117/mmproj-BF16.gguf",
-  "model": "/data/models/sc117/UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+  "mmproj": "/data/sc117/mmproj-BF16.gguf",
+  "model": "/data/sc117/UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
   "gpu": false,
   "max_tokens": 1024,
   "cuda_device": 0
  },
  "args": [
   "--native",
-  "/data/models/sc117/UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
+  "/data/sc117/UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf",
   "--mtp",
   "nextn",
   "--draft-vocab",

@@ -20,18 +20,18 @@ docker pull ghcr.io/blackpavilion/q4e-server:latest
 
 ## Uso con Docker Compose
 
-Estructura de directorios esperada (o define `MODELS_DIR`, `PREP_DIR`, `LOGS_DIR`):
+Estructura de directorios esperada (o define `MODELS_DIR`, `SC117_DIR`, `PREP_DIR`, `LOGS_DIR`):
 
 ```text
-models/
+models/                                    # Unsloth UD-Q4_K_XL oficial
   Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf
   Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf
   mmproj-F16.gguf
-  sc117/                                   # opcional, variante abliterated SC117
-    mmproj-BF16.gguf
-    UD-Q4_K_XL/
-      Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf
-      Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf
+sc117/                                     # opcional, variante abliterated SC117
+  mmproj-BF16.gguf
+  UD-Q4_K_XL/
+    Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00001-of-00002.gguf
+    Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-00002-of-00002.gguf
 prep/
   tokenizer/                               # tokenizer extraído del GGUF
 logs/
