@@ -15,7 +15,7 @@ GG=${GG:-$WORK/llama.cpp}
 PATCH=$HERE/patches/strata-v0.2.9-qwen4.patch
 
 Q4E_REPO=https://github.com/Megla123/Scream-P100.git
-Q4E_COMMIT=01c053547fe8d7af7b216114807cbcf02f254492
+Q4E_COMMIT=64a73effbb591b9bc377aa2cecffa836487b4b7d
 STRATA_REPO=https://github.com/Niko1221/Strata.git
 STRATA_COMMIT=c62d5e3a15b40ea51c96aae9e8d36928965f53ab
 LLAMA_REPO=https://github.com/ggml-org/llama.cpp.git
