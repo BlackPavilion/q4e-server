@@ -68,9 +68,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "${{ steps.cmp.outputs.changed }}" = "true" ] || [ "${{ inputs.force }}" = "true" ]; then
+          if [ "${{ steps.cmp.outputs.changed }}" = "true" ]; then
             gh workflow run build-image.yml --ref main
-            echo "build-image.yml lanzado contra main"
+            echo "build-image.yml lanzado contra main (pin bumped)"
+          elif [ "${{ github.event.inputs.force }}" = "true" ]; then
+            gh workflow run build-image.yml --ref main -f force=true
+            echo "build-image.yml lanzado con force=true"
           else
             echo "pin al dia (${{ steps.cmp.outputs.pin }}); nada que hacer (usa force para reconstruir)"
           fi

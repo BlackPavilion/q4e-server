@@ -20,6 +20,11 @@ on:
       - NOTICE.md
       - .github/workflows/build-image.yml
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Reconstruir aunque este commit ya se haya construido"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,7 +33,7 @@ permissions:
 
 concurrency:
   group: build-image
-  cancel-in-progress: false
+  cancel-in-progress: true # un commit sustituido cancela la build en vuelo
 
 env:
   IMAGE: ghcr.io/blackpavilion/q4e-server
@@ -40,22 +45,28 @@ jobs:
       - uses: actions/checkout@v4
 
       # upstream-watch empuja el bump y ademas lanza este workflow a mano:
-      # sin este dedup se construiria dos veces el mismo commit.
+      # sin este dedup se construiria dos veces el mismo commit. Se excluye
+      # la ejecucion actual (GITHUB_RUN_ID): solo salta si otro run anterior
+      # de este SHA ya termino con exito. force=true lo omite todo.
       - name: Skip if this commit was already built
         id: dedup
+        if: github.event.inputs.force != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          st=$(gh run list --workflow build-image.yml --limit 10 \
-                 --json headSha,status,conclusion \
-               | jq -r --arg s "$GITHUB_SHA" \
-                   '.[] | select(.headSha == $s) | "\(.status):\(.conclusion)"' \
-               | head -1)
-          echo "previous run for ${GITHUB_SHA:0:7}: ${st:-none}"
-          case "$st" in
-            queued*|waiting*|in_progress*|completed:success) echo "skip=true" >> "$GITHUB_OUTPUT" ;;
-            *) echo "skip=false" >> "$GITHUB_OUTPUT" ;;
-          esac
+          prev=$(gh run list --workflow build-image.yml --limit 10 \
+                   --json databaseId,headSha,status,conclusion \
+                 | jq -r --arg s "$GITHUB_SHA" --arg me "$GITHUB_RUN_ID" \
+                     '[.[] | select(.headSha == $s)
+                            | select((.databaseId | tostring) != $me)
+                            | select(.status == "completed" and .conclusion == "success")]
+                      | length' 2>/dev/null || echo 0)
+          echo "previous successful runs for ${GITHUB_SHA:0:7}: $prev"
+          if [ "$prev" -ge 1 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install CUDA 12.4 toolkit (nvcc; no GPU needed)
         if: steps.dedup.outputs.skip != 'true'
